@@ -236,10 +236,15 @@
       this.loadNote()
       this.refreshBattery()
       clockTickId = setInterval(() => {
+        if (this.activeTool === 'world') {
+          this.updateWorld(new Date())
+          return
+        }
+        // 工具页不需要时钟，避免每秒重渲染打断输入
+        if (this.activeTool) return
         const c = nowClock()
         this.clock = c.time
         this.dateText = c.date
-        if (this.activeTool === 'world') this.updateWorld(new Date())
       }, 1000)
       batteryTickId = setInterval(() => this.refreshBattery(), 60000)
     },
@@ -306,20 +311,31 @@
     },
 
     setLight(on) {
-      try {
-        if (on) {
+      if (on) {
+        try {
           const v = brightness.getValueSync()
-          if (typeof v === 'number') lightPrevBrightness = v
-          brightness.setValue({ value: 255 })
-          brightness.setKeepScreenOn({ keepScreenOn: true })
-        } else {
-          brightness.setKeepScreenOn({ keepScreenOn: false })
-          if (typeof lightPrevBrightness === 'number') {
-            brightness.setValue({ value: lightPrevBrightness })
+          // 只在首次开启时记录原亮度，避免重复保存成 255
+          if (lightPrevBrightness === null && typeof v === 'number') {
+            lightPrevBrightness = v
           }
-          lightPrevBrightness = null
+        } catch (e) {}
+        try {
+          brightness.setValue({ value: 255 })
+        } catch (e) {}
+        try {
+          brightness.setKeepScreenOn({ keepScreenOn: true })
+        } catch (e) {}
+      } else {
+        try {
+          brightness.setKeepScreenOn({ keepScreenOn: false })
+        } catch (e) {}
+        if (typeof lightPrevBrightness === 'number') {
+          try {
+            brightness.setValue({ value: lightPrevBrightness })
+          } catch (e) {}
         }
-      } catch (e) {}
+        lightPrevBrightness = null
+      }
     },
 
     refreshBattery() {
@@ -824,19 +840,18 @@
 
 <template>
   <div class="page">
-    <div if="{{activeTool === 'light'}}" class="light-page" onclick="goHome">
+    <div show="{{activeTool === 'light'}}" class="light-page" onclick="goHome">
       <div class="light-bulb"></div>
       <text class="light-title">手电筒</text>
       <text class="light-sub">轻触任意位置关闭</text>
     </div>
 
-    <block if="{{activeTool !== 'light'}}">
-      <div class="status">
+      <div show="{{activeTool !== 'light'}}" class="status">
         <text class="status-time">腕上工具箱</text>
         <text class="status-bat">{{batteryText}}</text>
       </div>
 
-      <div if="{{activeTool === ''}}" class="home">
+      <div show="{{activeTool === ''}}" class="home">
         <div class="face">
           <text class="face-time">{{clock}}</text>
           <text class="face-date">{{dateText}}</text>
@@ -887,7 +902,7 @@
         </div>
       </div>
 
-      <div if="{{activeTool !== ''}}" class="panel">
+      <div show="{{activeTool !== '' && activeTool !== 'light'}}" class="panel">
         <div class="p-head">
           <div class="back" onclick="goHome">
             <image class="back-ico" src="/assets/images/ic-back.svg"></image>
@@ -896,7 +911,7 @@
         </div>
 
         <div class="p-body">
-          <div if="{{activeTool === 'stopwatch'}}" class="tool">
+          <div show="{{activeTool === 'stopwatch'}}" class="tool">
             <text class="sw-time">{{swDisplay}}</text>
             <text class="sw-caption">分 : 秒 . 百分秒</text>
             <div class="sw-actions">
@@ -916,11 +931,11 @@
                 <text class="lap-diff">{{$item.lap}}</text>
                 <text class="lap-total">{{$item.total}}</text>
               </div>
-              <text if="{{swLaps.length === 0}}" class="empty-hint">点击「计次」记录分段时间</text>
+              <text show="{{swLaps.length === 0}}" class="empty-hint">点击「计次」记录分段时间</text>
             </scroll>
           </div>
 
-          <div if="{{activeTool === 'timer'}}" class="tool">
+          <div show="{{activeTool === 'timer'}}" class="tool">
             <div class="preset-row">
               <div class="chip {{preset1Class}}" onclick="setTimerPreset(1)">
                 <text class="chip-text {{preset1TextClass}}">1 分</text>
@@ -938,7 +953,7 @@
             <div class="timer-center">
               <text class="timer-label">剩余时间</text>
               <text class="timer-time">{{timerDisplay}}</text>
-              <text if="{{timerDone}}" class="timer-done">时间到</text>
+              <text show="{{timerDone}}" class="timer-done">时间到</text>
             </div>
             <div class="timer-track">
               <div class="timer-fill" style="width: {{timerPercent}}%;"></div>
@@ -953,7 +968,7 @@
             </div>
           </div>
 
-          <div if="{{activeTool === 'calc'}}" class="tool calc-tool">
+          <div show="{{activeTool === 'calc'}}" class="tool calc-tool">
             <div class="calc-display">
               <text class="calc-expr">{{calcExpr}}</text>
               <text class="calc-result">{{calcResult}}</text>
@@ -992,12 +1007,12 @@
             </div>
           </div>
 
-          <div if="{{activeTool === 'world'}}" class="tool">
+          <div show="{{activeTool === 'world'}}" class="tool">
             <div class="city-row" for="{{cities}}" tid="name">
               <div class="city-info">
                 <div class="city-name-row">
                   <text class="city-name">{{$item.name}}</text>
-                  <text if="{{$item.local}}" class="city-local">本地</text>
+                  <text show="{{$item.local}}" class="city-local">本地</text>
                 </div>
                 <text class="city-zone">{{$item.zone}}</text>
               </div>
@@ -1007,7 +1022,7 @@
             <text class="world-note">固定时区显示，不含夏令时</text>
           </div>
 
-          <div if="{{activeTool === 'notes'}}" class="tool">
+          <div show="{{activeTool === 'notes'}}" class="tool">
             <textarea
               class="note-input"
               placeholder="记点什么…"
@@ -1021,7 +1036,7 @@
             </div>
           </div>
 
-          <div if="{{activeTool === 'metronome'}}" class="tool met-tool">
+          <div show="{{activeTool === 'metronome'}}" class="tool met-tool">
             <div class="met-head">
               <text class="met-bpm">{{bpm}}</text>
               <text class="met-unit">BPM</text>
@@ -1048,7 +1063,7 @@
             </div>
           </div>
 
-          <div if="{{activeTool === 'level'}}" class="tool level-tool">
+          <div show="{{activeTool === 'level'}}" class="tool level-tool">
             <div class="level-circle">
               <div class="level-h"></div>
               <div class="level-v"></div>
@@ -1071,10 +1086,10 @@
             </div>
           </div>
 
-          <div if="{{activeTool === 'about'}}" class="tool about-tool">
+          <div show="{{activeTool === 'about'}}" class="tool about-tool">
             <image class="about-logo" src="/assets/images/icon.png"></image>
             <text class="about-name">腕上工具箱</text>
-            <text class="about-ver">v1.0.0 · BlueOS</text>
+            <text class="about-ver">v1.0.1 · BlueOS</text>
             <div class="about-card">
               <div class="about-row">
                 <text class="about-k">适配机型</text>
@@ -1097,7 +1112,6 @@
           </div>
         </div>
       </div>
-    </block>
   </div>
 </template>
 
