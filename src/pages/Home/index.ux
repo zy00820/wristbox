@@ -206,6 +206,7 @@
       noteText: '',
       noteCount: 0,
       noteSaved: '自动保存',
+      draft: '',
       bpm: 100,
       metRunning: false,
       metBtnText: '开始',
@@ -629,7 +630,7 @@
       } catch (e) {}
     },
 
-    onNoteChange(e) {
+    onDraftChange(e) {
       let value = ''
       if (e) {
         if (typeof e.value === 'string') {
@@ -640,12 +641,26 @@
           value = e.target.value
         }
       }
-      if (value.length > 400) value = value.slice(0, 400)
-      this.noteText = value
-      this.noteCount = value.length
+      this.draft = value
+    },
+
+    focusNoteInput() {
+      try {
+        const el = this.$element('noteInput')
+        if (el && typeof el.focus === 'function') el.focus()
+      } catch (e) {}
+    },
+
+    appendDraft() {
+      const line = (this.draft || '').trim()
+      if (!line) return
+      const next = this.noteText ? this.noteText + '\n' + line : line
+      this.noteText = next.length > 400 ? next.slice(0, 400) : next
+      this.noteCount = this.noteText.length
+      this.draft = ''
       this.noteSaved = '保存中…'
-      if (noteSaveTimer) clearTimeout(noteSaveTimer)
-      noteSaveTimer = setTimeout(() => this.saveNote(), 600)
+      this.saveNote()
+      safeVibrate('short')
     },
 
     saveNote() {
@@ -684,6 +699,7 @@
       if (clearArmTimer) clearTimeout(clearArmTimer)
       this.noteText = ''
       this.noteCount = 0
+      this.draft = ''
       this.saveNote()
       safeVibrate('short')
     },
@@ -1022,13 +1038,24 @@
             <text class="world-note">固定时区显示，不含夏令时</text>
           </div>
 
-          <div show="{{activeTool === 'notes'}}" class="tool">
-            <textarea
-              class="note-input"
-              placeholder="记点什么…"
-              value="{{noteText}}"
-              maxlength="400"
-              onchange="onNoteChange"></textarea>
+          <div show="{{activeTool === 'notes'}}" class="tool notes-tool">
+            <scroll scroll-y="true" class="note-view">
+              <text class="note-text">{{noteText}}</text>
+              <text show="{{!noteText}}" class="note-empty">还没有内容，输入一行开始记录</text>
+            </scroll>
+            <div class="note-input-row">
+              <input
+                id="noteInput"
+                class="note-field"
+                type="text"
+                placeholder="输入内容…"
+                value="{{draft}}"
+                onchange="onDraftChange"
+                onclick="focusNoteInput"></input>
+              <div class="note-add" onclick="appendDraft">
+                <text class="note-add-text">添加</text>
+              </div>
+            </div>
             <div class="note-meta">
               <text class="note-status">{{noteSaved}}</text>
               <text class="note-count">{{noteCount}} 字</text>
@@ -1089,7 +1116,7 @@
           <div show="{{activeTool === 'about'}}" class="tool about-tool">
             <image class="about-logo" src="/assets/images/icon.png"></image>
             <text class="about-name">腕上工具箱</text>
-            <text class="about-ver">v1.0.1 · BlueOS</text>
+            <text class="about-ver">v1.0.2 · BlueOS</text>
             <div class="about-card">
               <div class="about-row">
                 <text class="about-k">适配机型</text>
