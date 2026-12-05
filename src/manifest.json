@@ -1,0 +1,44 @@
+{
+  "package": "com.wristbox.toolkit",
+  "name": "腕上工具箱",
+  "versionName": "1.0.0",
+  "versionCode": 1,
+  "icon": "/assets/images/icon.png",
+  "features": [
+    {
+      "name": "blueos.hardware.vibrator.vibrator"
+    },
+    {
+      "name": "blueos.storage.storage"
+    },
+    {
+      "name": "blueos.hardware.display.brightness"
+    },
+    {
+      "name": "blueos.hardware.battery"
+    },
+    {
+      "name": "blueos.hardware.sensor.sensor"
+    }
+  ],
+  "deviceTypeList": [
+    "watch-square"
+  ],
+  "config": {
+    "designWidth": 390
+  },
+  "router": {
+    "entry": "pages/Home",
+    "pages": {
+      "pages/Home": {
+        "component": "index"
+      }
+    }
+  },
+  "display": {
+    "backgroundColor": "#000000"
+  },
+  "appCategory": [
+    "utilities"
+  ]
+}

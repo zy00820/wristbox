@@ -1,0 +1,1106 @@
+<script>
+  import vibrator from '@blueos.hardware.vibrator.vibrator'
+  import storage from '@blueos.storage.storage'
+  import brightness from '@blueos.hardware.display.brightness'
+  import battery from '@blueos.hardware.battery'
+  import sensor from '@blueos.hardware.sensor.sensor'
+
+  const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+  const CITY_DEFS = [
+    { name: '北京', offset: 8 },
+    { name: '东京', offset: 9 },
+    { name: '首尔', offset: 9 },
+    { name: '新加坡', offset: 8 },
+    { name: '曼谷', offset: 7 },
+    { name: '迪拜', offset: 4 },
+  ]
+  const TITLES = {
+    stopwatch: '秒表',
+    timer: '倒计时',
+    calc: '计算器',
+    world: '世界时钟',
+    notes: '备忘录',
+    metronome: '节拍器',
+    level: '水平仪',
+    about: '关于',
+  }
+
+  let clockTickId = null
+  let batteryTickId = null
+  let swTickId = null
+  let tmrTickId = null
+  let metTickId = null
+  let noteSaveTimer = null
+  let clearArmTimer = null
+  let clearArmed = false
+  let lightPrevBrightness = null
+
+  let swActive = false
+  let swStartAt = 0
+  let swAccum = 0
+  let swLastLapMark = 0
+
+  let tmrActive = false
+  let tmrEndAt = 0
+  let tmrLeft = 5 * 60000
+  let tmrTotal = 5 * 60000
+
+  let metActive = false
+  let metCount = 0
+
+  let lvlActive = false
+  let rawX = 0
+  let rawY = 0
+  let calX = 0
+  let calY = 0
+
+  function pad2(n) {
+    return n < 10 ? '0' + n : '' + n
+  }
+
+  function clamp(v, min, max) {
+    if (v < min) return min
+    if (v > max) return max
+    return v
+  }
+
+  function nowClock() {
+    const d = new Date()
+    return {
+      time: pad2(d.getHours()) + ':' + pad2(d.getMinutes()),
+      date: d.getMonth() + 1 + '月' + d.getDate() + '日 ' + WEEK[d.getDay()],
+    }
+  }
+
+  function fmtSw(ms) {
+    const total = Math.max(0, Math.floor(ms))
+    const cs = Math.floor(total / 10) % 100
+    const sec = Math.floor(total / 1000) % 60
+    const min = Math.floor(total / 60000) % 60
+    const hour = Math.floor(total / 3600000)
+    const head = hour > 0 ? hour + ':' + pad2(min) : pad2(min)
+    return head + ':' + pad2(sec) + '.' + pad2(cs)
+  }
+
+  function fmtTimer(ms) {
+    const total = Math.max(0, Math.ceil(ms / 1000))
+    return pad2(Math.floor(total / 60)) + ':' + pad2(total % 60)
+  }
+
+  function fmtNum(v) {
+    if (!isFinite(v)) return '错误'
+    const abs = Math.abs(v)
+    if (abs !== 0 && (abs >= 1000000000 || abs < 0.000001)) {
+      return v.toExponential(4)
+    }
+    return String(Math.round(v * 100000000) / 100000000)
+  }
+
+  function evalExpr(expr) {
+    if (!expr) return null
+    let src = expr.replace(/[+−×÷]+$/, '')
+    if (!src) return null
+    src = src.replace(/×/g, '*').replace(/÷/g, '/').replace(/−/g, '-')
+    const tokens = src.match(/\d+\.?\d*|\.\d+|[+\-*/()]/g)
+    if (!tokens) return null
+    if (tokens.join('') !== src) return null
+
+    let pos = 0
+
+    function peek() {
+      return tokens[pos]
+    }
+
+    function parseFactor() {
+      const t = peek()
+      if (t === '-') {
+        pos++
+        return -parseFactor()
+      }
+      if (t === '+') {
+        pos++
+        return parseFactor()
+      }
+      if (t === '(') {
+        pos++
+        const v = parseExpr()
+        if (peek() !== ')') return NaN
+        pos++
+        return v
+      }
+      if (t === undefined) return NaN
+      const n = parseFloat(t)
+      if (isNaN(n)) return NaN
+      pos++
+      return n
+    }
+
+    function parseTerm() {
+      let v = parseFactor()
+      while (peek() === '*' || peek() === '/') {
+        const op = tokens[pos]
+        pos++
+        const r = parseFactor()
+        if (op === '/' && r === 0) return NaN
+        v = op === '*' ? v * r : v / r
+      }
+      return v
+    }
+
+    function parseExpr() {
+      let v = parseTerm()
+      while (peek() === '+' || peek() === '-') {
+        const op = tokens[pos]
+        pos++
+        const r = parseTerm()
+        v = op === '+' ? v + r : v - r
+      }
+      return v
+    }
+
+    const result = parseExpr()
+    if (pos !== tokens.length) return null
+    if (typeof result !== 'number' || !isFinite(result)) return null
+    return result
+  }
+
+  function safeVibrate(mode) {
+    try {
+      vibrator.vibrate({ mode: mode || 'short' })
+    } catch (e) {}
+  }
+
+  export default {
+    data: {
+      activeTool: '',
+      toolTitle: '',
+      clock: '09:41',
+      dateText: '11月29日 周六',
+      batteryText: '',
+      batteryState: '—',
+      batteryPct: 0,
+      batteryCharging: false,
+      batteryReady: false,
+      swDisplay: '00:00.00',
+      swRunning: false,
+      swBtnText: '开始',
+      swLaps: [],
+      timerMinute: 5,
+      timerDisplay: '05:00',
+      timerPercent: 0,
+      timerRunning: false,
+      timerDone: false,
+      timerBtnText: '开始',
+      preset1Class: 'chip-on',
+      preset2Class: '',
+      preset3Class: '',
+      preset4Class: '',
+      preset1TextClass: 'chip-text-on',
+      preset2TextClass: '',
+      preset3TextClass: '',
+      preset4TextClass: '',
+      calcExpr: '',
+      calcResult: '0',
+      calcDone: false,
+      cities: [],
+      noteText: '',
+      noteCount: 0,
+      noteSaved: '自动保存',
+      bpm: 100,
+      metRunning: false,
+      metBtnText: '开始',
+      metGlow: '0.22',
+      metScale: '1',
+      dot1: '#2A2A31',
+      dot2: '#2A2A31',
+      dot3: '#2A2A31',
+      dot4: '#2A2A31',
+      levelReady: false,
+      levelError: false,
+      levelHint: '将手表平放于表面',
+      levelCalibrated: false,
+      bubbleX: 0,
+      bubbleY: 0,
+      levelRoll: '+0.0°',
+      levelPitch: '+0.0°',
+    },
+
+    onInit() {
+      const c = nowClock()
+      this.clock = c.time
+      this.dateText = c.date
+      this.updateWorld(new Date())
+    },
+
+    onReady() {
+      this.loadNote()
+      this.refreshBattery()
+      clockTickId = setInterval(() => {
+        const c = nowClock()
+        this.clock = c.time
+        this.dateText = c.date
+        if (this.activeTool === 'world') this.updateWorld(new Date())
+      }, 1000)
+      batteryTickId = setInterval(() => this.refreshBattery(), 60000)
+    },
+
+    onShow() {
+      this.refreshBattery()
+      if (this.activeTool === 'light') this.setLight(true)
+      if (this.activeTool === 'level') this.startLevel()
+      if (swActive) this.syncStopwatch()
+      if (tmrActive) this.syncTimer()
+    },
+
+    onHide() {
+      if (this.activeTool === 'light') this.setLight(false)
+      if (this.activeTool === 'level') this.stopLevel()
+      if (this.activeTool === 'metronome') this.stopMetronome()
+    },
+
+    onDestroy() {
+      if (clockTickId) clearInterval(clockTickId)
+      if (batteryTickId) clearInterval(batteryTickId)
+      if (swTickId) clearInterval(swTickId)
+      if (tmrTickId) clearInterval(tmrTickId)
+      if (metTickId) clearInterval(metTickId)
+      if (this.activeTool === 'light') this.setLight(false)
+      if (lvlActive) this.stopLevel()
+      if (noteSaveTimer) {
+        clearTimeout(noteSaveTimer)
+        noteSaveTimer = null
+        this.saveNote()
+      }
+    },
+
+    onBackPress() {
+      if (this.activeTool) {
+        this.goHome()
+        return true
+      }
+      return false
+    },
+
+    openTool(tool) {
+      if (this.activeTool === tool) return
+      this.activeTool = tool
+      this.toolTitle = TITLES[tool] || ''
+      safeVibrate('short')
+      if (tool === 'stopwatch') this.syncStopwatch()
+      if (tool === 'timer') this.syncTimer()
+      if (tool === 'world') this.updateWorld(new Date())
+      if (tool === 'metronome') this.stopMetronome()
+      if (tool === 'level') this.startLevel()
+      if (tool === 'light') this.setLight(true)
+    },
+
+    goHome() {
+      const tool = this.activeTool
+      if (tool === 'metronome') this.stopMetronome()
+      if (tool === 'level') this.stopLevel()
+      if (tool === 'light') this.setLight(false)
+      if (tool === 'notes') this.saveNote()
+      this.activeTool = ''
+      this.toolTitle = ''
+      safeVibrate('short')
+    },
+
+    setLight(on) {
+      try {
+        if (on) {
+          const v = brightness.getValueSync()
+          if (typeof v === 'number') lightPrevBrightness = v
+          brightness.setValue({ value: 255 })
+          brightness.setKeepScreenOn({ keepScreenOn: true })
+        } else {
+          brightness.setKeepScreenOn({ keepScreenOn: false })
+          if (typeof lightPrevBrightness === 'number') {
+            brightness.setValue({ value: lightPrevBrightness })
+          }
+          lightPrevBrightness = null
+        }
+      } catch (e) {}
+    },
+
+    refreshBattery() {
+      try {
+        const status = battery.getStatusSync()
+        if (status && typeof status.level === 'number') {
+          this.batteryReady = true
+          this.batteryPct = Math.round(status.level * 100)
+          this.batteryCharging = !!status.charging
+          this.batteryText = (status.charging ? '充电 ' : '') + this.batteryPct + '%'
+          this.batteryState = status.charging ? '充电中' : '使用中'
+        }
+      } catch (e) {
+        this.batteryReady = false
+        this.batteryText = ''
+        this.batteryState = '—'
+      }
+    },
+
+    syncStopwatch() {
+      const elapsed = swActive ? Date.now() - swStartAt : swAccum
+      this.swDisplay = fmtSw(elapsed)
+      this.swRunning = swActive
+      this.swBtnText = swActive ? '暂停' : '开始'
+    },
+
+    startSwTick() {
+      if (swTickId) clearInterval(swTickId)
+      swTickId = setInterval(() => this.syncStopwatch(), 50)
+    },
+
+    toggleStopwatch() {
+      if (swActive) {
+        swAccum = Date.now() - swStartAt
+        swActive = false
+        if (swTickId) {
+          clearInterval(swTickId)
+          swTickId = null
+        }
+        this.syncStopwatch()
+      } else {
+        swStartAt = Date.now() - swAccum
+        swActive = true
+        this.syncStopwatch()
+        this.startSwTick()
+      }
+      safeVibrate('short')
+    },
+
+    lapStopwatch() {
+      const elapsed = swActive ? Date.now() - swStartAt : swAccum
+      if (elapsed <= 0) return
+      const lap = elapsed - swLastLapMark
+      swLastLapMark = elapsed
+      const list = this.swLaps.slice()
+      list.unshift({
+        n: list.length + 1,
+        lap: fmtSw(lap),
+        total: fmtSw(elapsed),
+      })
+      this.swLaps = list
+      safeVibrate('short')
+    },
+
+    resetStopwatch() {
+      if (swTickId) {
+        clearInterval(swTickId)
+        swTickId = null
+      }
+      swActive = false
+      swStartAt = 0
+      swAccum = 0
+      swLastLapMark = 0
+      this.swLaps = []
+      this.syncStopwatch()
+      safeVibrate('short')
+    },
+
+    syncTimer() {
+      if (!tmrActive) {
+        this.timerDisplay = fmtTimer(tmrLeft)
+        this.timerRunning = false
+        this.timerBtnText = this.timerDone ? '再来一次' : '开始'
+        return
+      }
+      const remain = tmrEndAt - Date.now()
+      if (remain <= 0) {
+        tmrActive = false
+        tmrLeft = 0
+        if (tmrTickId) {
+          clearInterval(tmrTickId)
+          tmrTickId = null
+        }
+        this.timerRunning = false
+        this.timerDone = true
+        this.timerDisplay = '00:00'
+        this.timerPercent = 100
+        this.timerBtnText = '再来一次'
+        safeVibrate('long')
+        return
+      }
+      tmrLeft = remain
+      this.timerRunning = true
+      this.timerBtnText = '暂停'
+      this.timerDisplay = fmtTimer(remain)
+      this.timerPercent = Math.min(100, Math.round((1 - remain / tmrTotal) * 100))
+    },
+
+    startTimerTick() {
+      if (tmrTickId) clearInterval(tmrTickId)
+      tmrTickId = setInterval(() => this.syncTimer(), 100)
+    },
+
+    toggleTimer() {
+      if (tmrActive) {
+        tmrLeft = Math.max(0, tmrEndAt - Date.now())
+        tmrActive = false
+        if (tmrTickId) {
+          clearInterval(tmrTickId)
+          tmrTickId = null
+        }
+        this.syncTimer()
+      } else {
+        if (tmrLeft <= 0) {
+          tmrLeft = tmrTotal
+          this.timerDone = false
+        }
+        tmrEndAt = Date.now() + tmrLeft
+        tmrActive = true
+        this.syncTimer()
+        this.startTimerTick()
+      }
+      safeVibrate('short')
+    },
+
+    resetTimer() {
+      if (tmrTickId) {
+        clearInterval(tmrTickId)
+        tmrTickId = null
+      }
+      tmrActive = false
+      tmrLeft = tmrTotal
+      this.timerRunning = false
+      this.timerDone = false
+      this.timerPercent = 0
+      this.timerDisplay = fmtTimer(tmrLeft)
+      this.timerBtnText = '开始'
+      safeVibrate('short')
+    },
+
+    setTimerPreset(minutes) {
+      if (tmrTickId) {
+        clearInterval(tmrTickId)
+        tmrTickId = null
+      }
+      tmrActive = false
+      tmrTotal = minutes * 60000
+      tmrLeft = tmrTotal
+      this.timerMinute = minutes
+      this.timerRunning = false
+      this.timerDone = false
+      this.timerPercent = 0
+      this.timerDisplay = fmtTimer(tmrLeft)
+      this.timerBtnText = '开始'
+      this.preset1Class = minutes === 1 ? 'chip-on' : ''
+      this.preset2Class = minutes === 3 ? 'chip-on' : ''
+      this.preset3Class = minutes === 5 ? 'chip-on' : ''
+      this.preset4Class = minutes === 10 ? 'chip-on' : ''
+      this.preset1TextClass = minutes === 1 ? 'chip-text-on' : ''
+      this.preset2TextClass = minutes === 3 ? 'chip-text-on' : ''
+      this.preset3TextClass = minutes === 5 ? 'chip-text-on' : ''
+      this.preset4TextClass = minutes === 10 ? 'chip-text-on' : ''
+      safeVibrate('short')
+    },
+
+    calcInput(key) {
+      let expr = this.calcExpr
+      if (this.calcDone) {
+        if ('0123456789.'.indexOf(key) >= 0) {
+          expr = ''
+        } else if (this.calcResult === '错误') {
+          expr = ''
+        } else {
+          expr = this.calcResult.charAt(0) === '-' ? '(' + this.calcResult + ')' : this.calcResult
+        }
+        this.calcDone = false
+      }
+      const ops = '+−×÷'
+      const last = expr.charAt(expr.length - 1)
+
+      if (ops.indexOf(key) >= 0) {
+        if (!expr) return
+        if (ops.indexOf(last) >= 0) {
+          expr = expr.slice(0, -1) + key
+        } else if (last === '(') {
+          return
+        } else {
+          expr += key
+        }
+      } else if (key === '.') {
+        const parts = expr.split(/[+−×÷()]/)
+        const tail = parts[parts.length - 1]
+        if (tail.indexOf('.') >= 0) return
+        if (!tail) expr += '0'
+        expr += '.'
+      } else if (key === '(') {
+        if (expr && /[0-9)]/.test(last)) expr += '×'
+        expr += '('
+      } else if (key === ')') {
+        const opens = (expr.match(/\(/g) || []).length
+        const closes = (expr.match(/\)/g) || []).length
+        if (opens <= closes) return
+        if (!expr || /[+−×÷(]$/.test(expr)) return
+        expr += ')'
+      } else {
+        if (expr.length >= 20) return
+        if (last === ')') expr += '×'
+        expr += key
+      }
+
+      this.calcExpr = expr
+      const value = evalExpr(expr)
+      if (value !== null) this.calcResult = fmtNum(value)
+    },
+
+    calcBack() {
+      if (this.calcDone) {
+        this.calcClear()
+        return
+      }
+      if (!this.calcExpr) {
+        this.calcClear()
+        return
+      }
+      this.calcExpr = this.calcExpr.slice(0, -1)
+      this.calcDone = false
+      const value = evalExpr(this.calcExpr)
+      this.calcResult = value === null ? '0' : fmtNum(value)
+    },
+
+    calcClear() {
+      this.calcExpr = ''
+      this.calcResult = '0'
+      this.calcDone = false
+      safeVibrate('short')
+    },
+
+    calcEquals() {
+      if (!this.calcExpr) return
+      const value = evalExpr(this.calcExpr)
+      if (value === null) {
+        this.calcResult = '错误'
+        this.calcDone = true
+        safeVibrate('long')
+        return
+      }
+      this.calcResult = fmtNum(value)
+      this.calcExpr = this.calcExpr + ' ='
+      this.calcDone = true
+      safeVibrate('short')
+    },
+
+    updateWorld(now) {
+      const list = []
+      const localOffset = -now.getTimezoneOffset() / 60
+      for (let i = 0; i < CITY_DEFS.length; i++) {
+        const city = CITY_DEFS[i]
+        const shifted = new Date(now.getTime() + city.offset * 3600000)
+        const cityDay = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate())
+        const localDay = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+        const diff = Math.round((cityDay - localDay) / 86400000)
+        list.push({
+          name: city.name,
+          zone: city.offset >= 0 ? 'UTC+' + city.offset : 'UTC' + city.offset,
+          time: pad2(shifted.getUTCHours()) + ':' + pad2(shifted.getUTCMinutes()),
+          day: diff === 0 ? '今天' : diff === 1 ? '明天' : diff === -1 ? '昨天' : '',
+          local: localOffset === city.offset,
+        })
+      }
+      this.cities = list
+    },
+
+    loadNote() {
+      try {
+        const value = storage.getSync({ key: 'wristbox.note' })
+        if (typeof value === 'string' && value) {
+          this.noteText = value
+          this.noteCount = value.length
+          this.noteSaved = '已保存'
+        }
+      } catch (e) {}
+    },
+
+    onNoteChange(e) {
+      let value = ''
+      if (e) {
+        if (typeof e.value === 'string') {
+          value = e.value
+        } else if (e.detail && typeof e.detail.value === 'string') {
+          value = e.detail.value
+        } else if (e.target && typeof e.target.value === 'string') {
+          value = e.target.value
+        }
+      }
+      if (value.length > 400) value = value.slice(0, 400)
+      this.noteText = value
+      this.noteCount = value.length
+      this.noteSaved = '保存中…'
+      if (noteSaveTimer) clearTimeout(noteSaveTimer)
+      noteSaveTimer = setTimeout(() => this.saveNote(), 600)
+    },
+
+    saveNote() {
+      if (noteSaveTimer) {
+        clearTimeout(noteSaveTimer)
+        noteSaveTimer = null
+      }
+      try {
+        storage.set({
+          key: 'wristbox.note',
+          value: this.noteText,
+          success: () => {
+            this.noteSaved = '已保存 ' + nowClock().time
+          },
+          fail: () => {
+            this.noteSaved = '保存失败'
+          },
+        })
+      } catch (e) {
+        this.noteSaved = '保存失败'
+      }
+    },
+
+    clearNote() {
+      if (!clearArmed) {
+        clearArmed = true
+        this.noteSaved = '再次点击清空'
+        if (clearArmTimer) clearTimeout(clearArmTimer)
+        clearArmTimer = setTimeout(() => {
+          clearArmed = false
+          this.noteSaved = '自动保存'
+        }, 3000)
+        return
+      }
+      clearArmed = false
+      if (clearArmTimer) clearTimeout(clearArmTimer)
+      this.noteText = ''
+      this.noteCount = 0
+      this.saveNote()
+      safeVibrate('short')
+    },
+
+    changeBpm(delta) {
+      let next = this.bpm + delta
+      if (next < 40) next = 40
+      if (next > 220) next = 220
+      if (next === this.bpm) return
+      this.bpm = next
+      if (metActive) {
+        this.stopMetronome()
+        this.startMetronome()
+      }
+      safeVibrate('short')
+    },
+
+    setBpm(value) {
+      if (this.bpm === value) return
+      this.bpm = value
+      if (metActive) {
+        this.stopMetronome()
+        this.startMetronome()
+      }
+      safeVibrate('short')
+    },
+
+    toggleMetronome() {
+      if (metActive) {
+        this.stopMetronome()
+      } else {
+        this.startMetronome()
+      }
+    },
+
+    startMetronome() {
+      if (metActive) return
+      metActive = true
+      metCount = 0
+      this.metRunning = true
+      this.metBtnText = '停止'
+      this.tickMetronome()
+      metTickId = setInterval(() => this.tickMetronome(), Math.round(60000 / this.bpm))
+      safeVibrate('short')
+    },
+
+    tickMetronome() {
+      const index = metCount % 4
+      this.dot1 = index === 0 ? '#FF453A' : '#2A2A31'
+      this.dot2 = index === 1 ? '#FF453A' : '#2A2A31'
+      this.dot3 = index === 2 ? '#FF453A' : '#2A2A31'
+      this.dot4 = index === 3 ? '#FF453A' : '#2A2A31'
+      this.metGlow = '1'
+      this.metScale = '1.12'
+      safeVibrate('short')
+      setTimeout(() => {
+        this.metGlow = '0.22'
+        this.metScale = '1'
+      }, 90)
+      metCount++
+    },
+
+    stopMetronome() {
+      metActive = false
+      if (metTickId) {
+        clearInterval(metTickId)
+        metTickId = null
+      }
+      this.metRunning = false
+      this.metBtnText = '开始'
+      this.metGlow = '0.22'
+      this.metScale = '1'
+      this.dot1 = '#2A2A31'
+      this.dot2 = '#2A2A31'
+      this.dot3 = '#2A2A31'
+      this.dot4 = '#2A2A31'
+    },
+
+    startLevel() {
+      lvlActive = true
+      this.levelError = false
+      this.levelReady = false
+      this.levelCalibrated = false
+      this.levelHint = '将手表平放于表面'
+      this.bubbleX = 0
+      this.bubbleY = 0
+      calX = 0
+      calY = 0
+      try {
+        sensor.subscribeAccelerometer({
+          interval: 'ui',
+          callback: (ret) => this.onAccel(ret),
+          fail: () => {
+            this.levelError = true
+            this.levelHint = '当前设备不支持加速度传感器'
+            lvlActive = false
+          },
+        })
+      } catch (e) {
+        this.levelError = true
+        this.levelHint = '当前设备不支持加速度传感器'
+        lvlActive = false
+      }
+    },
+
+    onAccel(ret) {
+      let x = ret.x || 0
+      let y = ret.y || 0
+      let z = ret.z || 0
+      const mag = Math.sqrt(x * x + y * y + z * z)
+      if (mag > 0 && mag < 3) {
+        x *= 9.8
+        y *= 9.8
+        z *= 9.8
+      }
+      rawX = x
+      rawY = y
+      const dx = x - calX
+      const dy = y - calY
+      this.bubbleX = Math.round(clamp((dx / 9.8) * 66, -68, 68) * 10) / 10
+      this.bubbleY = Math.round(clamp((dy / 9.8) * 66, -68, 68) * 10) / 10
+      const roll = Math.atan2(dx, Math.sqrt(dy * dy + z * z)) * 57.2958
+      const pitch = Math.atan2(dy, Math.sqrt(dx * dx + z * z)) * 57.2958
+      this.levelRoll = (roll >= 0 ? '+' : '') + roll.toFixed(1) + '°'
+      this.levelPitch = (pitch >= 0 ? '+' : '') + pitch.toFixed(1) + '°'
+      this.levelReady = true
+      if (!this.levelCalibrated) this.levelHint = '保持气泡位于中心即为水平'
+    },
+
+    calibrateLevel() {
+      calX = rawX
+      calY = rawY
+      this.bubbleX = 0
+      this.bubbleY = 0
+      this.levelCalibrated = true
+      this.levelHint = '已校准零点'
+      safeVibrate('short')
+      setTimeout(() => {
+        this.levelCalibrated = false
+        this.levelHint = '保持气泡位于中心即为水平'
+      }, 1500)
+    },
+
+    stopLevel() {
+      try {
+        sensor.unsubscribeAccelerometer()
+      } catch (e) {}
+      lvlActive = false
+      this.levelReady = false
+      this.levelHint = '将手表平放于表面'
+    },
+  }
+</script>
+
+<template>
+  <div class="page">
+    <div if="{{activeTool === 'light'}}" class="light-page" onclick="goHome">
+      <div class="light-bulb"></div>
+      <text class="light-title">手电筒</text>
+      <text class="light-sub">轻触任意位置关闭</text>
+    </div>
+
+    <block if="{{activeTool !== 'light'}}">
+      <div class="status">
+        <text class="status-time">腕上工具箱</text>
+        <text class="status-bat">{{batteryText}}</text>
+      </div>
+
+      <div if="{{activeTool === ''}}" class="home">
+        <div class="face">
+          <text class="face-time">{{clock}}</text>
+          <text class="face-date">{{dateText}}</text>
+        </div>
+        <div class="grid">
+          <div class="grid-row">
+            <div class="tile" onclick="openTool('light')">
+              <image class="tile-ico" src="/assets/images/ic-flashlight.svg"></image>
+              <text class="tile-label">手电筒</text>
+            </div>
+            <div class="tile" onclick="openTool('stopwatch')">
+              <image class="tile-ico" src="/assets/images/ic-stopwatch.svg"></image>
+              <text class="tile-label">秒表</text>
+            </div>
+            <div class="tile" onclick="openTool('timer')">
+              <image class="tile-ico" src="/assets/images/ic-timer.svg"></image>
+              <text class="tile-label">倒计时</text>
+            </div>
+          </div>
+          <div class="grid-row">
+            <div class="tile" onclick="openTool('calc')">
+              <image class="tile-ico" src="/assets/images/ic-calc.svg"></image>
+              <text class="tile-label">计算器</text>
+            </div>
+            <div class="tile" onclick="openTool('world')">
+              <image class="tile-ico" src="/assets/images/ic-world.svg"></image>
+              <text class="tile-label">世界时钟</text>
+            </div>
+            <div class="tile" onclick="openTool('notes')">
+              <image class="tile-ico" src="/assets/images/ic-notes.svg"></image>
+              <text class="tile-label">备忘录</text>
+            </div>
+          </div>
+          <div class="grid-row">
+            <div class="tile" onclick="openTool('metronome')">
+              <image class="tile-ico" src="/assets/images/ic-metronome.svg"></image>
+              <text class="tile-label">节拍器</text>
+            </div>
+            <div class="tile" onclick="openTool('level')">
+              <image class="tile-ico" src="/assets/images/ic-level.svg"></image>
+              <text class="tile-label">水平仪</text>
+            </div>
+            <div class="tile" onclick="openTool('about')">
+              <image class="tile-ico" src="/assets/images/ic-info.svg"></image>
+              <text class="tile-label">关于</text>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div if="{{activeTool !== ''}}" class="panel">
+        <div class="p-head">
+          <div class="back" onclick="goHome">
+            <image class="back-ico" src="/assets/images/ic-back.svg"></image>
+          </div>
+          <text class="p-title">{{toolTitle}}</text>
+        </div>
+
+        <div class="p-body">
+          <div if="{{activeTool === 'stopwatch'}}" class="tool">
+            <text class="sw-time">{{swDisplay}}</text>
+            <text class="sw-caption">分 : 秒 . 百分秒</text>
+            <div class="sw-actions">
+              <div class="btn-small" onclick="lapStopwatch">
+                <text class="btn-text">计次</text>
+              </div>
+              <div class="btn-small" onclick="resetStopwatch">
+                <text class="btn-text">复位</text>
+              </div>
+            </div>
+            <div class="btn-primary" onclick="toggleStopwatch">
+              <text class="btn-primary-text">{{swBtnText}}</text>
+            </div>
+            <scroll scroll-y="true" class="lap-scroll">
+              <div class="lap-row" for="{{swLaps}}" tid="n">
+                <text class="lap-num">#{{$item.n}}</text>
+                <text class="lap-diff">{{$item.lap}}</text>
+                <text class="lap-total">{{$item.total}}</text>
+              </div>
+              <text if="{{swLaps.length === 0}}" class="empty-hint">点击「计次」记录分段时间</text>
+            </scroll>
+          </div>
+
+          <div if="{{activeTool === 'timer'}}" class="tool">
+            <div class="preset-row">
+              <div class="chip {{preset1Class}}" onclick="setTimerPreset(1)">
+                <text class="chip-text {{preset1TextClass}}">1 分</text>
+              </div>
+              <div class="chip {{preset2Class}}" onclick="setTimerPreset(3)">
+                <text class="chip-text {{preset2TextClass}}">3 分</text>
+              </div>
+              <div class="chip {{preset3Class}}" onclick="setTimerPreset(5)">
+                <text class="chip-text {{preset3TextClass}}">5 分</text>
+              </div>
+              <div class="chip {{preset4Class}}" onclick="setTimerPreset(10)">
+                <text class="chip-text {{preset4TextClass}}">10 分</text>
+              </div>
+            </div>
+            <div class="timer-center">
+              <text class="timer-label">剩余时间</text>
+              <text class="timer-time">{{timerDisplay}}</text>
+              <text if="{{timerDone}}" class="timer-done">时间到</text>
+            </div>
+            <div class="timer-track">
+              <div class="timer-fill" style="width: {{timerPercent}}%;"></div>
+            </div>
+            <div class="timer-btns">
+              <div class="btn-small timer-reset" onclick="resetTimer">
+                <text class="btn-text">重置</text>
+              </div>
+              <div class="btn-primary timer-primary" onclick="toggleTimer">
+                <text class="btn-primary-text">{{timerBtnText}}</text>
+              </div>
+            </div>
+          </div>
+
+          <div if="{{activeTool === 'calc'}}" class="tool calc-tool">
+            <div class="calc-display">
+              <text class="calc-expr">{{calcExpr}}</text>
+              <text class="calc-result">{{calcResult}}</text>
+            </div>
+            <div class="calc-pad">
+              <div class="calc-row">
+                <div class="key key-fn" onclick="calcClear"><text class="key-text key-text-fn">C</text></div>
+                <div class="key key-fn" onclick="calcBack"><text class="key-text key-text-fn">DEL</text></div>
+                <div class="key" onclick="calcInput('÷')"><text class="key-text key-text-op">÷</text></div>
+                <div class="key" onclick="calcInput('×')"><text class="key-text key-text-op">×</text></div>
+              </div>
+              <div class="calc-row">
+                <div class="key" onclick="calcInput('7')"><text class="key-text">7</text></div>
+                <div class="key" onclick="calcInput('8')"><text class="key-text">8</text></div>
+                <div class="key" onclick="calcInput('9')"><text class="key-text">9</text></div>
+                <div class="key" onclick="calcInput('−')"><text class="key-text key-text-op">−</text></div>
+              </div>
+              <div class="calc-row">
+                <div class="key" onclick="calcInput('4')"><text class="key-text">4</text></div>
+                <div class="key" onclick="calcInput('5')"><text class="key-text">5</text></div>
+                <div class="key" onclick="calcInput('6')"><text class="key-text">6</text></div>
+                <div class="key" onclick="calcInput('+')"><text class="key-text key-text-op">+</text></div>
+              </div>
+              <div class="calc-row">
+                <div class="key" onclick="calcInput('1')"><text class="key-text">1</text></div>
+                <div class="key" onclick="calcInput('2')"><text class="key-text">2</text></div>
+                <div class="key" onclick="calcInput('3')"><text class="key-text">3</text></div>
+                <div class="key key-eq" onclick="calcEquals"><text class="key-text key-text-eq">=</text></div>
+              </div>
+              <div class="calc-row">
+                <div class="key" onclick="calcInput('0')"><text class="key-text">0</text></div>
+                <div class="key" onclick="calcInput('.')"><text class="key-text">.</text></div>
+                <div class="key key-fn" onclick="calcInput('(')"><text class="key-text key-text-fn">(</text></div>
+                <div class="key key-fn" onclick="calcInput(')')"><text class="key-text key-text-fn">)</text></div>
+              </div>
+            </div>
+          </div>
+
+          <div if="{{activeTool === 'world'}}" class="tool">
+            <div class="city-row" for="{{cities}}" tid="name">
+              <div class="city-info">
+                <div class="city-name-row">
+                  <text class="city-name">{{$item.name}}</text>
+                  <text if="{{$item.local}}" class="city-local">本地</text>
+                </div>
+                <text class="city-zone">{{$item.zone}}</text>
+              </div>
+              <text class="city-day">{{$item.day}}</text>
+              <text class="city-time">{{$item.time}}</text>
+            </div>
+            <text class="world-note">固定时区显示，不含夏令时</text>
+          </div>
+
+          <div if="{{activeTool === 'notes'}}" class="tool">
+            <textarea
+              class="note-input"
+              placeholder="记点什么…"
+              value="{{noteText}}"
+              maxlength="400"
+              onchange="onNoteChange"></textarea>
+            <div class="note-meta">
+              <text class="note-status">{{noteSaved}}</text>
+              <text class="note-count">{{noteCount}} 字</text>
+              <text class="note-clear" onclick="clearNote">清空</text>
+            </div>
+          </div>
+
+          <div if="{{activeTool === 'metronome'}}" class="tool met-tool">
+            <div class="met-head">
+              <text class="met-bpm">{{bpm}}</text>
+              <text class="met-unit">BPM</text>
+            </div>
+            <div class="met-pulse" style="opacity: {{metGlow}}; transform: scale({{metScale}});"></div>
+            <div class="met-dots">
+              <div class="met-dot" style="background-color: {{dot1}};"></div>
+              <div class="met-dot" style="background-color: {{dot2}};"></div>
+              <div class="met-dot" style="background-color: {{dot3}};"></div>
+              <div class="met-dot" style="background-color: {{dot4}};"></div>
+            </div>
+            <div class="preset-row met-presets">
+              <div class="chip" onclick="setBpm(60)"><text class="chip-text">60</text></div>
+              <div class="chip" onclick="setBpm(90)"><text class="chip-text">90</text></div>
+              <div class="chip" onclick="setBpm(120)"><text class="chip-text">120</text></div>
+              <div class="chip" onclick="setBpm(160)"><text class="chip-text">160</text></div>
+            </div>
+            <div class="met-controls">
+              <div class="btn-small met-step" onclick="changeBpm(-5)"><text class="btn-text">−5</text></div>
+              <div class="btn-primary met-play" onclick="toggleMetronome">
+                <text class="btn-primary-text">{{metBtnText}}</text>
+              </div>
+              <div class="btn-small met-step" onclick="changeBpm(5)"><text class="btn-text">+5</text></div>
+            </div>
+          </div>
+
+          <div if="{{activeTool === 'level'}}" class="tool level-tool">
+            <div class="level-circle">
+              <div class="level-h"></div>
+              <div class="level-v"></div>
+              <div class="level-inner"></div>
+              <div class="level-bubble" style="transform: translate({{bubbleX}}px, {{bubbleY}}px);"></div>
+            </div>
+            <div class="level-values">
+              <div class="level-item">
+                <text class="level-label">左右</text>
+                <text class="level-num">{{levelRoll}}</text>
+              </div>
+              <div class="level-item">
+                <text class="level-label">前后</text>
+                <text class="level-num">{{levelPitch}}</text>
+              </div>
+            </div>
+            <text class="level-hint">{{levelHint}}</text>
+            <div class="level-cal" onclick="calibrateLevel">
+              <text class="btn-text">校准零点</text>
+            </div>
+          </div>
+
+          <div if="{{activeTool === 'about'}}" class="tool about-tool">
+            <image class="about-logo" src="/assets/images/icon.png"></image>
+            <text class="about-name">腕上工具箱</text>
+            <text class="about-ver">v1.0.0 · BlueOS</text>
+            <div class="about-card">
+              <div class="about-row">
+                <text class="about-k">适配机型</text>
+                <text class="about-v">iQOO Watch GT</text>
+              </div>
+              <div class="about-row">
+                <text class="about-k">屏幕</text>
+                <text class="about-v">1.85 英寸 · 390×450</text>
+              </div>
+              <div class="about-row">
+                <text class="about-k">系统</text>
+                <text class="about-v">蓝河 BlueOS</text>
+              </div>
+              <div class="about-row">
+                <text class="about-k">电量</text>
+                <text class="about-v">{{batteryState}} {{batteryText}}</text>
+              </div>
+            </div>
+            <text class="about-note">8 个工具 · 数据仅保存在本机</text>
+          </div>
+        </div>
+      </div>
+    </block>
+  </div>
+</template>
+
+<style>
+  @import './style.css';
+</style>
