@@ -1,6 +1,15 @@
 {
   "name": "wristbox",
-  "version": "1.0.1",
+  "version": "1.0.3",
   "private": true,
-  "description": "腕上工具箱 · 适配 iQOO Watch GT (390x450)"
+  "description": "腕上工具箱 · 适配 iQOO Watch GT (390x450)",
+  "scripts": {
+    "build": "bot build",
+    "watch": "bot watch",
+    "server": "bot server",
+    "release": "bot release"
+  },
+  "devDependencies": {
+    "blueos-toolkit": "file:./blueos-toolkit-1.9.45-beta.44.tgz"
+  }
 }

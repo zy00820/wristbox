@@ -461,7 +461,7 @@
 }
 
 .note-view {
-  height: 236px;
+  flex: 1;
   background-color: #0F0F13;
   border: 1px solid #1C1C23;
   border-radius: 14px;
@@ -482,7 +482,7 @@
 .note-input-row {
   flex-direction: row;
   align-items: center;
-  margin-top: 8px;
+  margin-bottom: 8px;
 }
 
 .note-field {
@@ -517,6 +517,7 @@
   height: 34px;
   flex-direction: row;
   align-items: center;
+  margin-top: 8px;
 }
 
 .note-status {

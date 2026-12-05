@@ -1039,10 +1039,6 @@
           </div>
 
           <div show="{{activeTool === 'notes'}}" class="tool notes-tool">
-            <scroll scroll-y="true" class="note-view">
-              <text class="note-text">{{noteText}}</text>
-              <text show="{{!noteText}}" class="note-empty">还没有内容，输入一行开始记录</text>
-            </scroll>
             <div class="note-input-row">
               <input
                 id="noteInput"
@@ -1056,6 +1052,10 @@
                 <text class="note-add-text">添加</text>
               </div>
             </div>
+            <scroll scroll-y="true" class="note-view">
+              <text class="note-text">{{noteText}}</text>
+              <text show="{{!noteText}}" class="note-empty">还没有内容，输入一行开始记录</text>
+            </scroll>
             <div class="note-meta">
               <text class="note-status">{{noteSaved}}</text>
               <text class="note-count">{{noteCount}} 字</text>
