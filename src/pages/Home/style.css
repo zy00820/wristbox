@@ -461,10 +461,13 @@
 }
 
 .note-view {
-  flex: 1;
+  height: 272px;
   background-color: #0F0F13;
   border: 1px solid #1C1C23;
   border-radius: 14px;
+}
+
+.note-inner {
   padding: 10px;
 }
 

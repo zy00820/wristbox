@@ -1053,8 +1053,10 @@
               </div>
             </div>
             <scroll scroll-y="true" class="note-view">
-              <text class="note-text">{{noteText}}</text>
-              <text show="{{!noteText}}" class="note-empty">还没有内容，输入一行开始记录</text>
+              <div class="note-inner">
+                <text class="note-text">{{noteText}}</text>
+                <text show="{{!noteText}}" class="note-empty">还没有内容，输入一行开始记录</text>
+              </div>
             </scroll>
             <div class="note-meta">
               <text class="note-status">{{noteSaved}}</text>
@@ -1116,7 +1118,7 @@
           <div show="{{activeTool === 'about'}}" class="tool about-tool">
             <image class="about-logo" src="/assets/images/icon.png"></image>
             <text class="about-name">腕上工具箱</text>
-            <text class="about-ver">v1.0.2 · BlueOS</text>
+            <text class="about-ver">v1.0.4 · BlueOS</text>
             <div class="about-card">
               <div class="about-row">
                 <text class="about-k">适配机型</text>

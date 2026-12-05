@@ -1,6 +1,6 @@
 {
   "name": "wristbox",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
   "description": "腕上工具箱 · 适配 iQOO Watch GT (390x450)",
   "scripts": {
